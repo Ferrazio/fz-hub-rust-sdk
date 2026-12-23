@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  # No repositório privado só roda à mão: usa muita memória e minutos pagos.
+  generated:
+    name: gerado e pacote
+    if: github.repository == 'Ferrazio/fz-hub-rust-sdk' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt && rustup default 1.97.1
+      - name: Código gerado em dia
+        run: bun scripts/generate.ts && cargo fmt && git diff --exit-code
+      - name: Conteúdo do pacote
+        run: |
+          cargo package --locked --no-verify
+          test "$(stat -c %s target/package/*.crate)" -lt 10000000
+
+  full:
+    name: ${{ matrix.name }}
+    if: github.repository == 'Ferrazio/fz-hub-rust-sdk' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            run: cargo clippy --lib --examples --test client --test webhooks --features full -- -D warnings
+          - name: testes
+            run: cargo test --features full --test client --test webhooks
+          - name: exemplos da documentação
+            run: cargo test --features full --doc
+          - name: documentação
+            run: cargo doc --no-deps --features full
+          - name: outras combinações
+            run: cargo check --no-default-features --features rustls && cargo check --no-default-features --features native-tls,pay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal --component clippy && rustup default 1.97.1
+      - run: ${{ matrix.run }}
+
+  modules:
+    name: módulos ${{ matrix.part }}
+    if: github.repository == 'Ferrazio/fz-hub-rust-sdk' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal && rustup default 1.97.1
+      - name: Cada módulo sozinho, com todas as rotas e tipos
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          features="$(sed -n 's/^\([a-z-]*\) = \[\]$/\1/p' Cargo.toml) webhooks"
+          i=0
+          for feature in $features; do
+            if [ $((i % 5)) -eq "$PART" ]; then
+              echo "== $feature"
+              cargo test --quiet --no-default-features --features "rustls,$feature" --test contract
+            fi
+            i=$((i + 1))
+          done
+
+  # Nome exigido pela proteção da main: só passa se tudo acima passou.
+  validate:
+    name: validate
+    if: always() && (github.repository == 'Ferrazio/fz-hub-rust-sdk' || github.event_name == 'workflow_dispatch')
+    needs: [generated, full, modules]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done

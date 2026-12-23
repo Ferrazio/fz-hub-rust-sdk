@@ -1,0 +1,25 @@
+# Saídas de build
+/target/
+/.cache/
+*.crate
+
+# Segredos e configuração local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# Logs (o LOG.md é versionado)
+*.log
+
+# Editores e sistema operacional
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
